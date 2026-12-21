@@ -1,0 +1,200 @@
+name: Build & Sync Upstream Images
+
+on:
+  schedule:
+    # 每天北京时间 13:30 自动检查上游更新并构建
+    - cron: "30 5 * * *"
+  workflow_dispatch:
+    inputs:
+      force_build:
+        description: "即使上游无变化也强制重新构建"
+        type: boolean
+        default: true
+      base_tag:
+        description: "上游基础镜像 tag (cuda 或 cuda13)"
+        type: choice
+        options:
+          - cuda
+          - cuda13
+        default: cuda
+      spark_commit:
+        description: "指定 XHToken/llama.cpp commit SHA（留空则自动拉取最新）"
+        required: false
+        default: ""
+      turbo_commit:
+        description: "指定 TheTom/llama-cpp-turboquant commit SHA（留空则自动拉取最新）"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+  packages: write
+
+concurrency:
+  group: build-llama-swap-docker
+  cancel-in-progress: false
+
+jobs:
+  check-upstream:
+    runs-on: ubuntu-latest
+    outputs:
+      should_build: ${{ steps.check.outputs.should_build }}
+      base_tag: ${{ steps.check.outputs.base_tag }}
+      upstream_release: ${{ steps.check.outputs.upstream_release }}
+      llamacpp_release: ${{ steps.check.outputs.llamacpp_release }}
+      spark_commit: ${{ steps.check.outputs.spark_commit }}
+      turbo_commit: ${{ steps.check.outputs.turbo_commit }}
+      change_summary: ${{ steps.check.outputs.change_summary }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 检查上游最新版本
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          BASE_TAG="${{ inputs.base_tag || 'cuda' }}"
+
+          UPSTREAM_RELEASE=$(gh api repos/mostlygeek/llama-swap/releases/latest --jq '.tag_name')
+          LLAMACPP_RELEASE=$(gh api repos/ggml-org/llama.cpp/releases/latest --jq '.tag_name')
+
+          if [[ -n "${{ inputs.spark_commit }}" ]]; then
+            SPARK_COMMIT="${{ inputs.spark_commit }}"
+          else
+            SPARK_COMMIT=$(gh api repos/XHToken/llama.cpp/commits?per_page=1 --jq '.[0].sha')
+          fi
+
+          if [[ -n "${{ inputs.turbo_commit }}" ]]; then
+            TURBO_COMMIT="${{ inputs.turbo_commit }}"
+          else
+            TURBO_COMMIT=$(gh api repos/TheTom/llama-cpp-turboquant/commits?per_page=1 --jq '.[0].sha')
+          fi
+
+          OLD_UPSTREAM=$(jq -r '.upstream_release // ""' .upstream-state.json 2>/dev/null || echo "")
+          OLD_LLAMACPP=$(jq -r '.llamacpp_release // ""' .upstream-state.json 2>/dev/null || echo "")
+          OLD_SPARK=$(jq -r '.spark_commit // ""' .upstream-state.json 2>/dev/null || echo "")
+          OLD_TURBO=$(jq -r '.turbo_commit // ""' .upstream-state.json 2>/dev/null || echo "")
+
+          CHANGES=()
+          [[ "$UPSTREAM_RELEASE" != "$OLD_UPSTREAM" ]] && CHANGES+=("llama-swap: ${OLD_UPSTREAM:-none} -> ${UPSTREAM_RELEASE}")
+          [[ "$LLAMACPP_RELEASE" != "$OLD_LLAMACPP" ]] && CHANGES+=("llama.cpp: ${OLD_LLAMACPP:-none} -> ${LLAMACPP_RELEASE}")
+          [[ "$SPARK_COMMIT" != "$OLD_SPARK" ]] && CHANGES+=("spark: ${OLD_SPARK:0:7} -> ${SPARK_COMMIT:0:7}")
+          [[ "$TURBO_COMMIT" != "$OLD_TURBO" ]] && CHANGES+=("turbo: ${OLD_TURBO:0:7} -> ${TURBO_COMMIT:0:7}")
+
+          if [[ ${#CHANGES[@]} -gt 0 || "${{ inputs.force_build }}" == "true" ]]; then
+            SHOULD_BUILD="true"
+          else
+            SHOULD_BUILD="false"
+          fi
+
+          SUMMARY=$(IFS='; '; echo "${CHANGES[*]:-手动触发重建}")
+          echo "should_build=$SHOULD_BUILD" >> "$GITHUB_OUTPUT"
+          echo "base_tag=$BASE_TAG" >> "$GITHUB_OUTPUT"
+          echo "upstream_release=$UPSTREAM_RELEASE" >> "$GITHUB_OUTPUT"
+          echo "llamacpp_release=$LLAMACPP_RELEASE" >> "$GITHUB_OUTPUT"
+          echo "spark_commit=$SPARK_COMMIT" >> "$GITHUB_OUTPUT"
+          echo "turbo_commit=$TURBO_COMMIT" >> "$GITHUB_OUTPUT"
+          echo "change_summary=$SUMMARY" >> "$GITHUB_OUTPUT"
+
+          echo "Upstream: $UPSTREAM_RELEASE | llama.cpp: $LLAMACPP_RELEASE | spark: ${SPARK_COMMIT:0:7} | turbo: ${TURBO_COMMIT:0:7}"
+          echo "Should build: $SHOULD_BUILD ($SUMMARY)"
+
+  build-and-push:
+    needs: check-upstream
+    if: needs.check-upstream.outputs.should_build == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 清理磁盘空间以容纳 CUDA 构建
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 构建并推送三合一 CUDA 镜像
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/llama-swap-spark-turbo.Containerfile
+          push: true
+          build-args: |
+            BASE=ghcr.io/mostlygeek/llama-swap:${{ needs.check-upstream.outputs.base_tag }}
+            SPARK_COMMIT=${{ needs.check-upstream.outputs.spark_commit }}
+            TURBO_COMMIT=${{ needs.check-upstream.outputs.turbo_commit }}
+          tags: |
+            ghcr.io/${{ github.repository }}:${{ needs.check-upstream.outputs.base_tag }}
+            ghcr.io/${{ github.repository }}:${{ needs.check-upstream.outputs.base_tag }}-spark-turbo
+            ghcr.io/${{ github.repository }}:${{ needs.check-upstream.outputs.upstream_release }}-${{ needs.check-upstream.outputs.base_tag }}-${{ needs.check-upstream.outputs.llamacpp_release }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  update-changelog:
+    needs: [check-upstream, build-and-push]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 更新 .upstream-state.json 与 CHANGELOG.md 并提交保活
+        run: |
+          set -euo pipefail
+          DATE=$(TZ=Asia/Shanghai date "+%Y-%m-%d %H:%M CST")
+          UPSTREAM="${{ needs.check-upstream.outputs.upstream_release }}"
+          LLAMACPP="${{ needs.check-upstream.outputs.llamacpp_release }}"
+          SPARK="${{ needs.check-upstream.outputs.spark_commit }}"
+          TURBO="${{ needs.check-upstream.outputs.turbo_commit }}"
+          BASE_TAG="${{ needs.check-upstream.outputs.base_tag }}"
+          SUMMARY="${{ needs.check-upstream.outputs.change_summary }}"
+
+          cat > .upstream-state.json <<EOF
+          {
+            "updated_at": "${DATE}",
+            "base_tag": "${BASE_TAG}",
+            "upstream_release": "${UPSTREAM}",
+            "llamacpp_release": "${LLAMACPP}",
+            "spark_commit": "${SPARK}",
+            "turbo_commit": "${TURBO}"
+          }
+          EOF
+
+          ENTRY=$(cat <<EOF
+          ## ${DATE} — \`${UPSTREAM}-${BASE_TAG}-${LLAMACPP}\`
+
+          - **变更摘要**：${SUMMARY}
+          - **llama-swap 上游**：\`${UPSTREAM}\` (\`ghcr.io/mostlygeek/llama-swap:${BASE_TAG}\`)
+          - **llama.cpp 官方**：\`${LLAMACPP}\`
+          - **spark 后端**：\`XHToken/llama.cpp@${SPARK:0:12}\`
+          - **turbo 后端**：\`TheTom/llama-cpp-turboquant@${TURBO:0:12}\`
+          - **镜像标签**：\`ghcr.io/${{ github.repository }}:${BASE_TAG}\`
+
+          EOF
+          )
+
+          python3 -c '
+          import sys
+          entry = sys.argv[1]
+          path = "CHANGELOG.md"
+          content = open(path, encoding="utf-8").read()
+          marker = "<!-- AUTO-CHANGELOG-TOP -->\n"
+          if marker in content:
+              content = content.replace(marker, marker + "\n" + entry + "\n", 1)
+          else:
+              content = content + "\n" + entry + "\n"
+          open(path, "w", encoding="utf-8").write(content)
+          ' "$ENTRY"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add .upstream-state.json CHANGELOG.md
+          git commit -m "chore: update upstream changelog (${UPSTREAM} / ${LLAMACPP})"
+          git push
