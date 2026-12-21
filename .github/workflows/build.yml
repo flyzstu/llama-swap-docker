@@ -100,47 +100,121 @@ jobs:
           echo "Upstream: $UPSTREAM_RELEASE | llama.cpp: $LLAMACPP_RELEASE | turbo: ${TURBO_COMMIT:0:7} | ik: ${IK_COMMIT:0:7}"
           echo "Should build: $SHOULD_BUILD ($SUMMARY)"
 
-  build-and-push:
+  build-turbo:
     needs: check-upstream
     if: needs.check-upstream.outputs.should_build == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: 清理磁盘空间以容纳 CUDA 构建
+      - name: 清理磁盘空间
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: 编译 llama-server-turbo (独立 Runner 并行)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/build-backend.Containerfile
+          target: export
+          build-args: |
+            REPO_URL=https://github.com/TheTom/llama-cpp-turboquant.git
+            COMMIT=${{ needs.check-upstream.outputs.turbo_commit }}
+            EXTRA_CMAKE_FLAGS=-DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF -DGGML_CUDA_NCCL=OFF
+          outputs: type=local,dest=./out-turbo
+          cache-from: type=gha,scope=turbo
+          cache-to: type=gha,scope=turbo,mode=max
+
+      - name: 上传 llama-server-turbo 产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: llama-server-turbo
+          path: out-turbo/llama-server
+          retention-days: 1
+
+  build-ik:
+    needs: check-upstream
+    if: needs.check-upstream.outputs.should_build == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 清理磁盘空间
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: 编译 llama-server-ik (独立 Runner 并行)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/build-backend.Containerfile
+          target: export
+          build-args: |
+            REPO_URL=https://github.com/ikawrakow/ik_llama.cpp.git
+            COMMIT=${{ needs.check-upstream.outputs.ik_commit }}
+            EXTRA_CMAKE_FLAGS=-DGGML_CUDA_IQK_FORCE_BF16=ON
+          outputs: type=local,dest=./out-ik
+          cache-from: type=gha,scope=ik
+          cache-to: type=gha,scope=ik,mode=max
+
+      - name: 上传 llama-server-ik 产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: llama-server-ik
+          path: out-ik/llama-server
+          retention-days: 1
+
+  package-and-push:
+    needs: [check-upstream, build-turbo, build-ik]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 下载并行编译的后端二进制
+        run: mkdir -p bin
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: llama-server-turbo
+          path: bin-turbo
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: llama-server-ik
+          path: bin-ik
+
+      - name: 整理二进制文件
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          df -h
+          mv bin-turbo/llama-server bin/llama-server-turbo
+          mv bin-ik/llama-server bin/llama-server-ik
+          chmod +x bin/llama-server-turbo bin/llama-server-ik
+          ls -lh bin/
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v3
 
-      - name: Login to GHCR
-        uses: docker/login-action@v3
+      - uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: 构建并推送三合一 CUDA 镜像
+      - name: 打包并推送三合一 CUDA 镜像
         uses: docker/build-push-action@v6
         with:
           context: .
-          file: docker/llama-swap-turbo-ik.Containerfile
+          file: docker/package.Containerfile
           push: true
           build-args: |
             BASE=ghcr.io/mostlygeek/llama-swap:${{ needs.check-upstream.outputs.base_tag }}
-            TURBO_COMMIT=${{ needs.check-upstream.outputs.turbo_commit }}
-            IK_COMMIT=${{ needs.check-upstream.outputs.ik_commit }}
           tags: |
             ghcr.io/${{ github.repository }}:${{ needs.check-upstream.outputs.base_tag }}
             ghcr.io/${{ github.repository }}:${{ needs.check-upstream.outputs.base_tag }}-turbo-ik
             ghcr.io/${{ github.repository }}:${{ needs.check-upstream.outputs.upstream_release }}-${{ needs.check-upstream.outputs.base_tag }}-${{ needs.check-upstream.outputs.llamacpp_release }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
 
   update-changelog:
-    needs: [check-upstream, build-and-push]
+    needs: [check-upstream, package-and-push]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
