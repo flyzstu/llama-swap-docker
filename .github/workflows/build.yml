@@ -17,10 +17,6 @@ on:
           - cuda
           - cuda13
         default: cuda
-      spark_commit:
-        description: "指定 XHToken/llama.cpp commit SHA（留空则自动拉取最新）"
-        required: false
-        default: ""
       turbo_commit:
         description: "指定 TheTom/llama-cpp-turboquant commit SHA（留空则自动拉取最新）"
         required: false
@@ -42,7 +38,6 @@ jobs:
       base_tag: ${{ steps.check.outputs.base_tag }}
       upstream_release: ${{ steps.check.outputs.upstream_release }}
       llamacpp_release: ${{ steps.check.outputs.llamacpp_release }}
-      spark_commit: ${{ steps.check.outputs.spark_commit }}
       turbo_commit: ${{ steps.check.outputs.turbo_commit }}
       change_summary: ${{ steps.check.outputs.change_summary }}
     steps:
@@ -59,12 +54,6 @@ jobs:
           UPSTREAM_RELEASE=$(gh api repos/mostlygeek/llama-swap/releases/latest --jq '.tag_name')
           LLAMACPP_RELEASE=$(gh api repos/ggml-org/llama.cpp/releases/latest --jq '.tag_name')
 
-          if [[ -n "${{ inputs.spark_commit }}" ]]; then
-            SPARK_COMMIT="${{ inputs.spark_commit }}"
-          else
-            SPARK_COMMIT=$(gh api repos/XHToken/llama.cpp/commits?per_page=1 --jq '.[0].sha')
-          fi
-
           if [[ -n "${{ inputs.turbo_commit }}" ]]; then
             TURBO_COMMIT="${{ inputs.turbo_commit }}"
           else
@@ -73,13 +62,11 @@ jobs:
 
           OLD_UPSTREAM=$(jq -r '.upstream_release // ""' .upstream-state.json 2>/dev/null || echo "")
           OLD_LLAMACPP=$(jq -r '.llamacpp_release // ""' .upstream-state.json 2>/dev/null || echo "")
-          OLD_SPARK=$(jq -r '.spark_commit // ""' .upstream-state.json 2>/dev/null || echo "")
           OLD_TURBO=$(jq -r '.turbo_commit // ""' .upstream-state.json 2>/dev/null || echo "")
 
           CHANGES=()
           [[ "$UPSTREAM_RELEASE" != "$OLD_UPSTREAM" ]] && CHANGES+=("llama-swap: ${OLD_UPSTREAM:-none} -> ${UPSTREAM_RELEASE}")
           [[ "$LLAMACPP_RELEASE" != "$OLD_LLAMACPP" ]] && CHANGES+=("llama.cpp: ${OLD_LLAMACPP:-none} -> ${LLAMACPP_RELEASE}")
-          [[ "$SPARK_COMMIT" != "$OLD_SPARK" ]] && CHANGES+=("spark: ${OLD_SPARK:0:7} -> ${SPARK_COMMIT:0:7}")
           [[ "$TURBO_COMMIT" != "$OLD_TURBO" ]] && CHANGES+=("turbo: ${OLD_TURBO:0:7} -> ${TURBO_COMMIT:0:7}")
 
           if [[ ${#CHANGES[@]} -gt 0 || "${{ inputs.force_build }}" == "true" ]]; then
@@ -93,11 +80,10 @@ jobs:
           echo "base_tag=$BASE_TAG" >> "$GITHUB_OUTPUT"
           echo "upstream_release=$UPSTREAM_RELEASE" >> "$GITHUB_OUTPUT"
           echo "llamacpp_release=$LLAMACPP_RELEASE" >> "$GITHUB_OUTPUT"
-          echo "spark_commit=$SPARK_COMMIT" >> "$GITHUB_OUTPUT"
           echo "turbo_commit=$TURBO_COMMIT" >> "$GITHUB_OUTPUT"
           echo "change_summary=$SUMMARY" >> "$GITHUB_OUTPUT"
 
-          echo "Upstream: $UPSTREAM_RELEASE | llama.cpp: $LLAMACPP_RELEASE | spark: ${SPARK_COMMIT:0:7} | turbo: ${TURBO_COMMIT:0:7}"
+          echo "Upstream: $UPSTREAM_RELEASE | llama.cpp: $LLAMACPP_RELEASE | turbo: ${TURBO_COMMIT:0:7}"
           echo "Should build: $SHOULD_BUILD ($SUMMARY)"
 
   build-and-push:
@@ -122,19 +108,18 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: 构建并推送三合一 CUDA 镜像
+      - name: 构建并推送 CUDA 镜像
         uses: docker/build-push-action@v6
         with:
           context: .
-          file: docker/llama-swap-spark-turbo.Containerfile
+          file: docker/llama-swap-turbo.Containerfile
           push: true
           build-args: |
             BASE=ghcr.io/mostlygeek/llama-swap:${{ needs.check-upstream.outputs.base_tag }}
-            SPARK_COMMIT=${{ needs.check-upstream.outputs.spark_commit }}
             TURBO_COMMIT=${{ needs.check-upstream.outputs.turbo_commit }}
           tags: |
             ghcr.io/${{ github.repository }}:${{ needs.check-upstream.outputs.base_tag }}
-            ghcr.io/${{ github.repository }}:${{ needs.check-upstream.outputs.base_tag }}-spark-turbo
+            ghcr.io/${{ github.repository }}:${{ needs.check-upstream.outputs.base_tag }}-turbo
             ghcr.io/${{ github.repository }}:${{ needs.check-upstream.outputs.upstream_release }}-${{ needs.check-upstream.outputs.base_tag }}-${{ needs.check-upstream.outputs.llamacpp_release }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
@@ -151,7 +136,6 @@ jobs:
           DATE=$(TZ=Asia/Shanghai date "+%Y-%m-%d %H:%M CST")
           UPSTREAM="${{ needs.check-upstream.outputs.upstream_release }}"
           LLAMACPP="${{ needs.check-upstream.outputs.llamacpp_release }}"
-          SPARK="${{ needs.check-upstream.outputs.spark_commit }}"
           TURBO="${{ needs.check-upstream.outputs.turbo_commit }}"
           BASE_TAG="${{ needs.check-upstream.outputs.base_tag }}"
           SUMMARY="${{ needs.check-upstream.outputs.change_summary }}"
@@ -162,7 +146,6 @@ jobs:
             "base_tag": "${BASE_TAG}",
             "upstream_release": "${UPSTREAM}",
             "llamacpp_release": "${LLAMACPP}",
-            "spark_commit": "${SPARK}",
             "turbo_commit": "${TURBO}"
           }
           EOF
@@ -173,7 +156,6 @@ jobs:
           - **变更摘要**：${SUMMARY}
           - **llama-swap 上游**：\`${UPSTREAM}\` (\`ghcr.io/mostlygeek/llama-swap:${BASE_TAG}\`)
           - **llama.cpp 官方**：\`${LLAMACPP}\`
-          - **spark 后端**：\`XHToken/llama.cpp@${SPARK:0:12}\`
           - **turbo 后端**：\`TheTom/llama-cpp-turboquant@${TURBO:0:12}\`
           - **镜像标签**：\`ghcr.io/${{ github.repository }}:${BASE_TAG}\`
 

@@ -3,6 +3,5 @@
   "base_tag": "cuda",
   "upstream_release": "",
   "llamacpp_release": "",
-  "spark_commit": "",
   "turbo_commit": ""
 }
