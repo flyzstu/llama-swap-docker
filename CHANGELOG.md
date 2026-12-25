@@ -4,6 +4,15 @@
 
 <!-- AUTO-CHANGELOG-TOP -->
 
+## 2026-12-25 21:53 CST — `v286-cuda-v1.2.0`
+
+- **变更摘要**：turbo: d2bfa83 -> 205f7cf;ik_llama: 1fd6dc1 -> 0a394f9
+- **llama-swap 上游**：`v286` (`ghcr.io/mostlygeek/llama-swap:cuda`)
+- **llama.cpp 官方**：`v1.2.0`
+- **turbo 后端**：`TheTom/llama-cpp-turboquant@205f7cf3acd0`
+- **ik_llama 后端**：`ikawrakow/ik_llama.cpp@0a394f92f9a8`
+- **镜像标签**：`ghcr.io/flyzstu/llama-swap-docker:cuda`
+
 ## 2026-12-24 22:08 CST — `v286-cuda-v1.2.0`
 
 - **变更摘要**：turbo: 61bb11f -> d2bfa83;ik_llama: 025ea70 -> 1fd6dc1
