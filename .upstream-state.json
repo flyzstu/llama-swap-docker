@@ -1,8 +1,8 @@
 {
-  "updated_at": "2026-12-27 21:22 CST",
+  "updated_at": "2026-12-29 00:28 CST",
   "base_tag": "cuda",
   "upstream_release": "v286",
   "llamacpp_release": "v1.2.0",
   "turbo_commit": "84305272dbd2568ba86c11ac8e0d9a377cb5f00b",
-  "ik_commit": "9fcbb9119d619c2dfc7c1bd301fbd4bf47dd66e8"
+  "ik_commit": "4502d8ede3013217de369d95cf4f34457e0fab95"
 }
